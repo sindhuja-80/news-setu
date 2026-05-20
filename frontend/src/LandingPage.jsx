@@ -3,6 +3,7 @@ import { Clock, Calendar, Languages, Volume2, VolumeX, Play, Pause, Share2, Book
 import { useTheme } from "./context/ThemeContext.jsx";
 import apiService from "./services/api.js";
 import LanguageFilter, { LANGUAGES } from "./components/LanguageFilter.jsx";
+import SkeletonCard from "./components/SkeletonCard.jsx";
 import './styles/Landingpage.css';
 import  Footer from "./components/Footer"
 // Languages that use Indic scripts — get an orange badge variant
@@ -431,7 +432,13 @@ const LandingPage = ({ onPageChange }) => {
         </header>
 
         <main className="articles">
-          {loading && <p className="loading-text">Loading articles...</p>}
+          {loading && (
+            <div className="skeleton-list">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <SkeletonCard key={i} />
+              ))}
+            </div>
+          )}
           {error && <p className="error-message" style={{ color: '#ff4d4d', backgroundColor: 'rgba(255, 77, 77, 0.1)', padding: '10px', borderRadius: '8px', marginBottom: '20px' }}>{error}</p>}
           {!loading && filteredArticles.length > 0 ? (
             filteredArticles.map((article) => (
