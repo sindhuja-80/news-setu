@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const axios = require('axios');
 const { franc } = require('franc-min');
 const aiService = require('../services/aiService');
+const biasAnalysisService = require('../services/biasAnalysisService');
 
 // Map franc 3-letter ISO 639-3 codes → 2-letter ISO 639-1 codes used by NewsAPI / UI
 const FRANC_TO_ISO2 = {
@@ -65,7 +66,7 @@ exports.saveArticle = async (req, res) => {
     }
     
     // Analyze bias for the article being saved
-    const biasAnalysis = await analyzeBias(req.body.title, req.body.description);
+    const biasAnalysis = await biasAnalysisService.analyzeArticle(req.body.title, req.body.description);
     
     const articleData = {
       ...req.body,
@@ -173,7 +174,7 @@ exports.fetchNews = async (req, res) => {
           id: 5,
           title: "সরকার নতুন রাজনৈতিক সংস্কার ঘোষণা করেছে",
           description: "সরকার স্বচ্ছতা বৃদ্ধি এবং গণতান্ত্রিক প্রক্রিয়ায় জনগণের অংশগ্রহণ বাড়াতে ব্যাপক রাজনৈতিক সংস্কারের ঘোষণা দিয়েছে।",
-          urlToImage: "https://i.pinimg.com/1200x/9a/14/b8/9a14b84bb2cc2f5405f4c3676a77aec6.jpg",
+          urlToImage: "https://picsum.photos/id/1011/1200/700",
           url: "https://www.bbc.com/news/world/political-reforms",
           category: "Politics",
           publishedAt: "2024-01-20",
@@ -186,7 +187,7 @@ exports.fetchNews = async (req, res) => {
           id: 6,
           title: "World Leaders Meet for International Summit",
           description: "Global leaders gather for an unprecedented international summit to address pressing world issues and strengthen diplomatic relations.",
-          urlToImage: "https://i.pinimg.com/736x/5b/a4/66/5ba46665fc9bdb09ff6546654cc75e4d.jpg",
+         urlToImage: "https://picsum.photos/id/1015/1200/700",
           url: "https://www.reuters.com/world/international-summit",
           category: "World",
           publishedAt: "2024-01-19",
@@ -199,7 +200,7 @@ exports.fetchNews = async (req, res) => {
           id: 7,
           title: "मराठी उद्योग क्षेत्रात मोठी प्रगती",
           description: "महाराष्ट्रातील उद्योग क्षेत्रात नव्या तंत्रज्ञानाचा वापर करून मोठ्या प्रमाणावर रोजगार निर्मिती होत आहे.",
-          urlToImage: "https://i.pinimg.com/1200x/38/d4/d7/38d4d70886c8a2dd73f3e5f1497c8f73.jpg",
+          urlToImage: "https://picsum.photos/id/1016/1200/700",
           category: "Business",
           publishedAt: "2024-01-18",
           politicalBias: "Low",
@@ -211,7 +212,7 @@ exports.fetchNews = async (req, res) => {
           id: 8,
           title: "తెలుగు రాష్ట్రంలో కొత్త సాంకేతిక విద్యా కేంద్రాలు",
           description: "ఆంధ్రప్రదేశ్ మరియు తెలంగాణలో కొత్త సాంకేతిక విద్యా కేంద్రాలు ప్రారంభమవుతున్నాయి, ఇవి యువతకు ఉద్యోగావకాశాలు కల్పిస్తాయి.",
-          urlToImage: "https://i.pinimg.com/1200x/de/35/3c/de353c9f646c31592a03faf7ef15065c.jpg",
+          urlToImage: "https://picsum.photos/id/1035/1200/700",
           category: "Technology",
           publishedAt: "2024-01-17",
           politicalBias: "Low",
@@ -244,17 +245,8 @@ exports.fetchNews = async (req, res) => {
         );
       }
 
-      // Analyze bias for each article
-      const analyzedArticles = await Promise.all(filteredArticles.map(async article => {
-        const biasAnalysis = await analyzeBias(article.title, article.description);
-        return {
-          ...article,
-          politicalBias: biasAnalysis.politicalBias,
-          emotionalBias: biasAnalysis.emotionalBias,
-          politicalBiasScore: biasAnalysis.politicalBiasScore,
-          emotionalBiasScore: biasAnalysis.emotionalBiasScore
-        };
-      }));
+      // Analyze bias for each article (Batch processing with deduplication and concurrency control)
+      const analyzedArticles = await biasAnalysisService.analyzeBatch(filteredArticles);
 
       res.json({
         articles: analyzedArticles,
@@ -294,8 +286,7 @@ exports.fetchNews = async (req, res) => {
     const newsArticles = response.data.articles || [];
     
     // Transform + detect language for each article
-    let articles = await Promise.all(newsArticles.map(async (article, index) => {
-      const biasAnalysis = await analyzeBias(article.title, article.description);
+    let articles = newsArticles.map((article, index) => {
       const detectedLang = detectLanguage(`${article.title || ''} ${article.description || ''}`);
       return {
         id: index + 1,
@@ -307,18 +298,18 @@ exports.fetchNews = async (req, res) => {
         category: category || 'General',
         publishedAt: article.publishedAt,
         language: detectedLang,
-        politicalBias: biasAnalysis.politicalBias,
-        emotionalBias: biasAnalysis.emotionalBias,
-        politicalBiasScore: biasAnalysis.politicalBiasScore,
-        emotionalBiasScore: biasAnalysis.emotionalBiasScore,
         saved: false
       };
-    }));
-
+    });
+    
     // Post-fetch language filter for languages not natively supported by NewsAPI
+    // We filter BEFORE analysis to save AI costs and prevent rate-limiting on discarded items
     if (language && language !== 'all') {
       articles = articles.filter(a => a.language === language);
     }
+
+    // Bulk analysis with caching, deduplication and concurrency limit
+    articles = await biasAnalysisService.analyzeBatch(articles);
 
     res.json({
       articles: articles,
@@ -331,105 +322,7 @@ exports.fetchNews = async (req, res) => {
   }
 };
 
-// AI Bias Analysis Function
-const analyzeBias = async (title, description) => {
-  if (aiService.isAvailable()) {
-    const aiAnalysis = await aiService.analyzeBiasAndSentiment(title, description || '');
-    if (aiAnalysis) {
-      return aiAnalysis;
-    }
-  }
-
-  // Fallback keyword-based analysis
-  const text = `${title} ${description}`.toLowerCase();
-  
-  // Political bias analysis
-  let politicalBiasScore = 50; // Neutral starting point
-  let politicalBias = 'Moderate';
-  
-  // Keywords that indicate political bias
-  const conservativeKeywords = ['conservative', 'republican', 'trump', 'right-wing', 'traditional', 'patriot'];
-  const liberalKeywords = ['liberal', 'democrat', 'progressive', 'left-wing', 'reform', 'equality'];
-  const neutralKeywords = ['bipartisan', 'compromise', 'balanced', 'objective', 'factual'];
-  
-  // Count keyword occurrences
-  let conservativeCount = 0;
-  let liberalCount = 0;
-  let neutralCount = 0;
-  
-  conservativeKeywords.forEach(keyword => {
-    const regex = new RegExp(keyword, 'gi');
-    conservativeCount += (text.match(regex) || []).length;
-  });
-  
-  liberalKeywords.forEach(keyword => {
-    const regex = new RegExp(keyword, 'gi');
-    liberalCount += (text.match(regex) || []).length;
-  });
-  
-  neutralKeywords.forEach(keyword => {
-    const regex = new RegExp(keyword, 'gi');
-    neutralCount += (text.match(regex) || []).length;
-  });
-  
-  // Calculate political bias score
-  if (conservativeCount > liberalCount) {
-    politicalBiasScore = 70 + (conservativeCount * 5);
-    politicalBias = 'High';
-  } else if (liberalCount > conservativeCount) {
-    politicalBiasScore = 30 - (liberalCount * 5);
-    politicalBias = 'High';
-  } else if (neutralCount > 0) {
-    politicalBiasScore = 45 + (neutralCount * 2);
-    politicalBias = 'Low';
-  } else {
-    politicalBiasScore = 50;
-    politicalBias = 'Moderate';
-  }
-  
-  // Emotional bias analysis
-  let emotionalBiasScore = 50;
-  let emotionalBias = 'Neutral';
-  
-  const positiveKeywords = ['positive', 'success', 'achievement', 'breakthrough', 'hope', 'optimistic', 'exciting'];
-  const negativeKeywords = ['negative', 'failure', 'crisis', 'disaster', 'fear', 'pessimistic', 'worrisome'];
-  
-  let positiveCount = 0;
-  let negativeCount = 0;
-  
-  positiveKeywords.forEach(keyword => {
-    const regex = new RegExp(keyword, 'gi');
-    positiveCount += (text.match(regex) || []).length;
-  });
-  
-  negativeKeywords.forEach(keyword => {
-    const regex = new RegExp(keyword, 'gi');
-    negativeCount += (text.match(regex) || []).length;
-  });
-  
-  // Calculate emotional bias score
-  if (positiveCount > negativeCount) {
-    emotionalBiasScore = 60 + (positiveCount * 3);
-    emotionalBias = 'Positive';
-  } else if (negativeCount > positiveCount) {
-    emotionalBiasScore = 40 - (negativeCount * 3);
-    emotionalBias = 'Negative';
-  } else {
-    emotionalBiasScore = 50;
-    emotionalBias = 'Neutral';
-  }
-  
-  // Ensure scores are within bounds
-  politicalBiasScore = Math.max(0, Math.min(100, politicalBiasScore));
-  emotionalBiasScore = Math.max(0, Math.min(100, emotionalBiasScore));
-  
-  return {
-    politicalBias,
-    politicalBiasScore: Math.round(politicalBiasScore),
-    emotionalBias,
-    emotionalBiasScore: Math.round(emotionalBiasScore)
-  };
-};
+// Bias Analysis function removed as it is now handled by biasAnalysisService
 
 // Get saved articles count
 exports.getSavedArticlesCount = async (req, res) => {
